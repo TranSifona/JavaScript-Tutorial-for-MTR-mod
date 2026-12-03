@@ -1,0 +1,803 @@
+// Scripting tutorial for MTR mod - Example code | MTR mod編程教學-程式碼範例
+// Screen - Single-route map with blinking lights | 螢幕-單綫閃燈綫路圖（v3）
+// Copyright 2026-present TranSifona & Lewen Choiee
+// Our YouTube channel: https://www.youtube.com/@transifona
+// Use these code in alignment with MIT License | 使用此程式碼時請遵從MIT授權條款
+
+/* [FULL DESCRIPTION OF THIS PACK | 資源包完整資訊] */
+// https://modrinth.com/resourcepack/mtr-mod-m-train-with-infopanels
+/* [MORE RESOURCES & TOOLS | 更多研究資料、實用工具等] */
+// https://transifona.pages.dev
+
+/* [RECOMMENDED VERSIONS | 建議的游戲及mod版本] */
+// Minecraft Java 1.19.2
+// fabric 0.17.2
+// fabric api 0.77.0
+// MTR 3.2.2 hotfix 1
+// ANTE 1.1.0
+// --- Or | 或 ---
+// Minecraft Java 1.20.1
+// fabric 0.17.3
+// fabric api 0.92.12
+// MTR 4.0.5
+// JCM 2.2.5
+
+
+// --------------------------[A] PLAYER CUSTOMISATION | 玩家自訂選項-------------------------------
+
+// Create constant - show debug message in chat
+// 建立常數：是否在游戲畫面顯示訊息，主要用於報錯
+const SHOW_MESSAGE = true;
+
+// Create constant list - door opening side for every stop, in respect of the train's direction when leaving depot
+// 建立常數列表：自訂每一站的開門方向（以離開車廠時的方向為基準）
+// If not specified, MTR mod will read from the position of platform blocks when the train is stopped
+// 如不建立列表，MTR mod在停車時讀取月台方塊的位置
+// --- Important: amount of items must be the same as total number of platforms to stop ---
+// --- 重要：項目數目必須與全程停靠的月台數目相同，回程需重複計算！---
+const CUSTOM_DOOR_DATA = [
+  "both", // Both sides will open | 兩邊都開門
+  "left", // Open on left | 左邊開門
+  "right" // Open on right | 右邊開門
+];
+
+// Create constant - activate the list for door opening side
+// 建立常數：啟用自訂開門方向列表
+const USE_CUSTOM_DOOR_DATA = false;
+
+// Create constant - keep route map unchanged from the first route
+// 建立常數：將綫路圖固定（回程時綫路圖保持去程時的外觀）
+// Useful for fixed map with only LED bulbs glowing
+// 適合以LED燈珠組成的閃燈圖
+// --- Important: when activated, only 2 routes are allowed to run (first route + return route), and their stops must be the same ---
+// --- 重要：如啟用，列車全程只允許行駛兩條路綫：一條去程，一條回程，且途經車站必須相同！---
+const USE_FIXED_MAP = false;
+
+// Create constant - background brightness of the route map (0-100)
+// 建立常數：綫路圖背景亮度（0-100）
+// Recommended: full-screen LCD (90), only LED bulbs glow (55)
+// 建議：全螢幕LCD（90）、只有LED燈珠發光（55）
+const BRIGHTNESS = 90;
+
+
+// ------------------------[B] IMPORT EXTERNAL RESOURCES | 載入外部資源-----------------------------
+
+// Import some Java resources for drawing graphics and doing some math calculations
+// 載入一些Java資源，用於繪圖或進行部分數學計算
+importPackage(java.awt);
+importPackage(java.awt.geom);
+importPackage(java.lang.math);
+
+// Import build-in display_helper.js from the mod for creating the screen
+// 載入mod內置的display_helper.js，用於輔助建立螢幕
+include(Resources.id("mtrsteamloco:scripts/display_helper.js"));
+
+
+// --------------------[C] GLOBAL CONSTANTS AND VARIABLES | 全局常數及變量-------------------------
+
+// Create variable - store data for some debug info
+// 建立變量，稍後用於儲存部分程式碼的報錯狀態
+let CANT_GET_MTR_VER = false, CANT_CALC_SCREEN = false;
+
+// Check if the MTR mod version is 3 or 4
+// 檢查MTR mod版本為3或4
+let MTR_VER_FULL = "";
+let MTR_VER = 3;
+try {
+  MTR_VER_FULL = String(Resources.getMTRVersion());
+  MTR_VER = parseInt(/^(\d+)/.exec(MTR_VER_FULL)[1], 10);
+}
+catch {
+  CANT_GET_MTR_VER = true;
+}
+const IS_MTR4 = MTR_VER >= 4;
+
+// Create variable - data of current and previous routes
+// 建立變量：現時與上一條綫路的資料
+let routePlats = [], prevRoutePlats = [];
+let hasPrevRoutePlats = false, reverseMap = false;
+
+
+// ---------------------------[D] SCREEN CONFIGURATIONS | 螢幕參數--------------------------------
+
+// The following configurations are for 5-door M-Train by default. You may use condition checks for other train types
+// 以下參數預設適配5門M-Train，可使用條件檢測適配其它車型
+
+// Check train type (MODEL needs to be created in mtr_custom_resources.json)
+// 識別列車車型（MODEL常數須於mtr_custom_resources.json預先建立）
+let move = { x: 0.0, y: 0.0, z: 0.0 };
+if (MODEL != undefined && MODEL === "k_train") {
+  move.x = 0.07;
+  move.y = 0.004;
+}
+
+// Size and position of the route map panel above the left doors
+// 左邊門上綫路圖版面的尺寸與位置
+let routeMapLeftConfig = {
+  "version": 1,
+  "texSize": [2000, 400],
+  "slots": [
+    {
+      "name": "route-map-left",
+      "texArea": [0, 0, 2000, 400],
+
+      // "pos" controls the position of every vertex
+      // "pos"控制螢幕每個頂點的位置
+      // There are 4 vertices: upper-left, bottom-left, bottom-right, upper-right (in respect of the screen's shape)
+      // 有四個頂點：左上、左下、右下、右上（以螢幕形狀為基準）
+      // For each vertex, there are 3 values: to left, to up, to front (in respect of the train's direction)
+      // 每個頂點的坐標有三個數值：往左、往上、往前（以列車行駛方向為基準）
+      "pos": [
+        [
+          [0.623 - move.x, 2.109 + move.y, -0.75 + move.z],
+          [0.798 - move.x, 2.008 + move.y, -0.75 + move.z],
+          [0.798 - move.x, 2.008 + move.y, 0.75 + move.z],
+          [0.623 - move.x, 2.109 + move.y, 0.75 + move.z]
+        ]
+      ],
+
+      // "offsets" controls the amount of screen copies and their transform distance
+      // "offsets"調較螢幕的複製數目及平移距離
+      // For each copy, there are 3 values: to left, to up, to front (in respect of the train's direction)
+      // 每個複製品的坐標都包含三個數值：往左、往上、往前（以列車行駛方向為基準）
+      "offsets": [
+        [0.0, 0.0, 10.0],
+        [0.0, 0.0, 5.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, -5.0],
+        [0.0, 0.0, -10.0]
+      ]
+    }
+  ]
+};
+
+// Size and position of the route map panel above the right doors
+// 右邊門上綫路圖版面的尺寸與位置
+let routeMapRightConfig = {
+  "version": 1,
+  "texSize": [2000, 400],
+  "slots": [
+    {
+      "name": "route-map-right",
+      "texArea": [0, 0, 2000, 400],
+      "pos": [
+        [
+          [-0.623 + move.x, 2.109 + move.y, 0.75 + move.z],
+          [-0.798 + move.x, 2.008 + move.y, 0.75 + move.z],
+          [-0.798 + move.x, 2.008 + move.y, -0.75 + move.z],
+          [-0.623 + move.x, 2.109 + move.y, -0.75 + move.z]
+        ]
+      ],
+      "offsets": [
+        [0.0, 0.0, 10.0],
+        [0.0, 0.0, 5.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, -5.0],
+        [0.0, 0.0, -10.0]
+      ]
+    }
+  ]
+};
+
+// Process the screen configurations with the built-in display_helper.js from the mod
+// 調取mod內置的display_helper.js，處理螢幕參數
+var routeMapLeftGenerator, routeMapRightGenerator;
+try {
+  routeMapLeftGenerator = new DisplayHelper(routeMapLeftConfig);
+  routeMapRightGenerator = new DisplayHelper(routeMapRightConfig);
+}
+catch {
+  CANT_CALC_SCREEN = true;
+}
+
+
+// -------------------------[E] SET UP RENDERING TOOLS | 調取渲染工具------------------------------
+
+// Create some resources for rendering
+// 建立一些資源，用於渲染
+function create(ctx, state, train) {
+
+  // Show messages on chat
+  // 在游戲聊天界面顯示訊息
+  if (SHOW_MESSAGE) MinecraftClient.displayMessage("TranSifona: To hide error info, go to PLAYER CUSTOMISATION in main.js", false);
+
+  // Show error - unable to read MTR mod version
+  // 顯示報錯訊息：無法讀取MTR mod版本
+  if (CANT_GET_MTR_VER)
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage("Error C1: Can't get MTR mod version. Perhaps you're using a modified MTR mod?", false);
+
+  // Show error - unable to get train type
+  // 顯示報錯訊息：無法讀取車型
+  if (MODEL == undefined)
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage("Error D1: Can't get train type. Default screen position will be used", false);
+
+  // Show error - unable to calculate screen size or position
+  // 顯示報錯訊息：無法計算螢幕尺寸或位置
+  if (CANT_CALC_SCREEN)
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage(
+      "Error D2: Can't calculate screen size or position.Please check 1. All screen configurations are correct; 2. You're not using modified MTR mod",
+      false);
+
+  // Set screen refresh rate - refresh every 0.05 second
+  // 設定螢幕更新速率，每0.05秒更新一次
+  state.refreshRate = new RateLimit(0.05);
+
+  // Create a CycleTracker to switch between states (eg, "on" for 0.5 second and "off" for 0.5 second)
+  // 建立CycleTracker，於不同狀態之間切換（如：燈開(0.5秒)、燈關(0.5秒)）
+  state.onOffCycle = new CycleTracker(["off", 0.5, "on", 0.5]);
+
+  // Load the screen into the state (for internal process by the mod)
+  // 將螢幕資料裝入state（mod內部處理需要）
+  state.routeMapLeft = routeMapLeftGenerator.create();
+  state.routeMapRight = routeMapRightGenerator.create();
+}
+
+// Main part of rendering
+// 正式開始渲染
+function render(ctx, state, train) {
+
+  // Create brushes for screens
+  // 新開畫筆，用於繪製螢幕內容
+  let gRML, gRMR;
+  try {
+    gRML = state.routeMapLeft.graphicsFor("route-map-left");
+    gRMR = state.routeMapRight.graphicsFor("route-map-right");
+  }
+  catch {
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage(
+      "Error E1: Can't use graphicsFor. Please try riding a few stops, then refresh route and clear vehicles",
+      false);
+  }
+
+  // Apply anti-alias effect
+  // 啟用畫面抗鋸齒效果
+  try {
+    gRML.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+    gRMR.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+  }
+  catch {
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage(
+      "Error E2: Can't use setRenderingHint. Please try riding a few stops, then refresh route and clear vehicles",
+      false);
+  }
+
+  // Refresh every refreshRate seconds
+  // 每refreshRate秒更新一次
+  if (state.refreshRate.shouldUpdate()) {
+
+    // Start the timer for onOffCycle
+    // onOffCycle開始計時
+    state.onOffCycle.tick();
+
+
+    // ---------------------------[H] READ GAME DATA | 讀取游戲資料--------------------------------
+
+    // Create variable and read data - distance passed from depot
+    // 建立變量並讀取資料：列車已行駛距離
+    let distancePassed = 0;
+    try {
+      distancePassed = train.railProgress();
+    }
+    catch {
+      if (SHOW_MESSAGE) MinecraftClient.displayMessage("Error H1: Can't get distance passed", false);
+    }
+
+    // Read data - list of platforms to stop on current route
+    // 讀取資料：列車於當前綫路停靠的所有月台
+    try {
+      routePlats = train.getThisRoutePlatforms();
+    }
+    catch {
+      if (SHOW_MESSAGE) MinecraftClient.displayMessage("Error H2: Can't get list of platforms on current route", false);
+    }
+
+    // Create variable and read data - index of the nearest stopping platform ahead (in terms of current route)
+    // 建立變量並讀取資料：前面最近的月台索引（只考慮當前綫路）
+    let nextStopIndex = 0;
+    if (train.getThisRoutePlatformsNextIndex() != undefined)
+      try {
+        nextStopIndex = train.getThisRoutePlatformsNextIndex();
+      }
+      catch {
+        if (SHOW_MESSAGE) MinecraftClient.displayMessage("Error H3: Can't get index of nearest stop ahead on current route", false);
+      }
+
+    // Create variable and read data - has the train arrived at a stop?
+    // 建立變量並讀取資料：列車是否已到站
+    let hasArrived = false;
+    if (nextStopIndex < routePlats.size()) {
+      try {
+        distanceOfPlatFromStart = routePlats.get(nextStopIndex).distance;
+      }
+      catch {
+        if (SHOW_MESSAGE) MinecraftClient.displayMessage("Error H4: Can't get platform's distance from depot", false);
+      }
+      hasArrived = (distancePassed >= distanceOfPlatFromStart - 40 && distancePassed <= distanceOfPlatFromStart + 20);
+    }
+    else if (nextStopIndex >= routePlats.size())
+      hasArrived = true;
+
+    // Create variable and read data - list of platforms to stop on full journey
+    // 建立變量並讀取資料：列車於全程停靠的所有月台
+    let allPlats = [];
+    try {
+      allPlats = train.getAllPlatforms();
+    }
+    catch {
+      if (SHOW_MESSAGE) MinecraftClient.displayMessage("Error H5: Can't get list of platforms on full journey", false);
+    }
+
+    // Create variable and read data - index of the nearest stopping platform ahead (in terms of full journey)
+    // 建立變量並讀取資料：前面最近的月台索引（考慮全程）
+    let allPlatsNextIndex = 0;
+    if (train.getAllPlatformsNextIndex() != undefined)
+      try {
+        allPlatsNextIndex = train.getAllPlatformsNextIndex();
+      }
+      catch {
+        if (SHOW_MESSAGE) MinecraftClient.displayMessage("Error H6: Can't get index of nearest stop ahead on full journey", false);
+      }
+
+    // In fixed route map mode, read data from the first route
+    // This makes the colours of the LEDs (station marks on route map) swap left-to-right during return trip
+    // 於「固定綫路圖」模式下，讀取第一程的綫路圖，並判定是否需要將閃燈圖LED顔色次序左右反轉（用於回程）
+    if (USE_FIXED_MAP && !hasPrevRoutePlats && allPlatsNextIndex === 1) {
+      prevRoutePlats = routePlats;
+      hasPrevRoutePlats = true;
+    }
+    if (allPlatsNextIndex === 0) {
+      hasPrevRoutePlats = false;
+    }
+    if (USE_FIXED_MAP) {
+      reverseMap = (nextStopIndex !== allPlatsNextIndex && hasPrevRoutePlats);
+    }
+    if (USE_FIXED_MAP && reverseMap) {
+      routePlats = prevRoutePlats;
+    }
+
+    // Create variable and read data - is the next stop a depot?
+    // 建立變量並讀取資料：下一站是否為車廠
+    let isNextDepot = false;
+    isNextDepot = ((allPlatsNextIndex === allPlats.size() - 1) && hasArrived);
+
+    // Creat variable and read data - is the train in the depot, or leaving / returning to depot?
+    // 建立變量並讀取資料：列車是否正在車廠停靠，或正離開/返回車廠
+    let isInDepot = false;
+    isInDepot = (allPlatsNextIndex === 0 && !hasArrived) || (allPlatsNextIndex >= allPlats.size());
+
+    // Create variable and read data - info about next route (applicable to MTR 4 only)
+    // 建立變量並讀取資料：下一條綫路的資料（只適用於MTR 4）
+    let shouldShowNextRoute = false;
+    let nextRoutePlats = [];
+    if (IS_MTR4) {
+      shouldShowNextRoute = (nextStopIndex === routePlats.length - 1 && hasArrived && !isNextDepot);
+      if (!USE_FIXED_MAP)
+        try {
+          nextRoutePlats = train.getNextRoutePlatforms();
+        }
+        catch {
+          if (SHOW_MESSAGE) MinecraftClient.displayMessage("Error H7: Can't get list of platforms on next route", false);
+        }
+    }
+
+    // Create variable - side of opening doors
+    // 建立變量：哪一邊的車門開啟
+    let door = "none";
+
+    // Read door opening info from the custom list
+    // 根據自訂列表，讀取下一站的開門方向
+    if (USE_CUSTOM_DOOR_DATA) {
+      if (allPlatsNextIndex < allPlats.size())
+        try {
+          door = CUSTOM_DOOR_DATA[allPlatsNextIndex];
+        }
+        catch {
+          if (SHOW_MESSAGE) MinecraftClient.displayMessage(
+            "Error H8: Amount of custom door opening list items is different from number of platforms on full journey",
+            false);
+        }
+    }
+    // If the custom list is not used, the train will determine the opening side by checking the position of platform blocks when stopped
+    // 如不使用自訂列表，列車只會在到站停車時，根據月台方塊位置判斷開門方向
+    else {
+      for (let i = 0; i < train.trainCars(); i++) {
+        if (train.doorLeftOpen[i] && train.doorRightOpen[i])
+          door = "both";
+        else if (train.doorLeftOpen[i])
+          door = "left";
+        else if (train.doorRightOpen[i])
+          door = "right";
+      }
+    }
+
+    // Call functions to draw the screens
+    // 調用函數繪製螢幕
+    DrawRouteMap(gRML, state, routePlats, nextStopIndex, hasArrived, shouldShowNextRoute, nextRoutePlats, isNextDepot, isInDepot, door, "left");
+    DrawRouteMap(gRMR, state, routePlats, nextStopIndex, hasArrived, shouldShowNextRoute, nextRoutePlats, isNextDepot, isInDepot, door, "right");
+
+    // Update the screen states
+    // 更新螢幕狀態
+    state.routeMapLeft.upload();
+    state.routeMapRight.upload();
+  }
+
+  // Upload the screens to every carriage
+  // 逐個車卡上載螢幕
+  for (let i = 0; i < train.trainCars(); i++) {
+    ctx.drawCarModel(state.routeMapLeft.model, i, null);
+    ctx.drawCarModel(state.routeMapRight.model, i, null);
+  }
+}
+
+// After rendering, clear unnecessary resources
+// 渲染完成後，清除不必要的資源
+function dispose(ctx, state, train) {
+  state.routeMapLeft.close();
+  state.routeMapRight.close();
+}
+
+
+// ----------------------[J] CONSTANTS FOR GRAPHIC STYLES | 圖形風格常數---------------------------
+
+// Colours | 顔色
+// You may use g.setColor(CONSTANT_NAME) to set colour for a pen
+// 你可使用g.setColor(顔色常數名稱)更換畫筆顔色
+const WHITE = Color(240 / 255, 240 / 255, 240 / 255),
+  CYAN = Color.decode("#0faa9b");
+
+// Images | 圖片
+// You may use g.drawImage to draw an image
+// 你可使用g.drawImage繪製圖片
+// --- Important: 1. custom path must have no upper-case letters; 2. file name must end with png or jpeg ---
+// --- 重要：自訂路徑不得包含大寫字母，且後綴必須為png或jpeg！---
+//const IMAGE_1 = Resources.readBufferedImage(Resources.idRelative("path to image | 圖片檔案路徑"));
+
+// Fonts | 字體
+const SERIF = Resources.getSystemFont("Noto Serif"),
+  SANS = Resources.getSystemFont("Noto Sans");
+// --- Important: custom path must have no upper-case letters ---
+// --- 重要：自訂路徑不得包含大寫字母！---
+//const CUSTOM_FONT_1 = Resources.readFont(Resources.idr("path to font | 字體檔案路徑"));
+
+
+// -------------------------[L] DRAW ROUTE MAP PANEL | 繪製綫路圖版面------------------------------
+
+// This function draws the route map panel
+// 此函數將會繪製綫路圖版面
+function DrawRouteMap(g, state, routePlats, nextStopIndex, hasArrived, shouldShowNextRoute, nextRoutePlats, isNextDepot, isInDepot, door, side) {
+
+  // Clear the screen with white as background
+  // 清理螢幕，全部填充成白色，作為背景
+  g.setColor(Color.decode("#e8f2f0"));
+  g.fillRect(0, 0, 2000, 400);
+
+  // Get current infoPanelCycle state
+  // 讀取現時的infoPanelCycle狀態
+  let onOffNow = "off";
+  try {
+    onOffNow = state.onOffCycle.stateNow();
+  }
+  catch {
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage("Error L1: Can't get LED on/off state. Have you named the states correctly in onOffCycle?", false);
+  }
+
+  // Create variable - which route to read
+  // 建立變量：讀取哪一條綫路的月台列表
+  // Used in MTR 4 only, switches the route map to show the next route when the train has arrived at the last stop of current route
+  // 用於在列車抵達當前綫路的最後一站時，將綫路圖提前切換到下一條路綫（只適用於MTR 4）
+  let plats = (shouldShowNextRoute && !USE_FIXED_MAP) ? nextRoutePlats : routePlats;
+
+  // Save info of current route to prevRoutePlats when the train has reached the final stop of its full journey
+  // 當列車抵達全程最後一站時，將當前綫路的資料裝入prevRoutePlats
+  // Used to continue showing the route map when the train is returning to depot
+  // 確保稍後列車返回車廠時，綫路圖仍會繼續顯示
+  if (hasArrived && isNextDepot && !USE_FIXED_MAP)
+    prevRoutePlats = routePlats;
+
+  // Read prevRoutePlats when the train is returning to depot
+  // 當列車正返回車廠時，綫路圖調取prevRoutePlats的資料
+  if (isInDepot && nextStopIndex === routePlats.length)
+    plats = prevRoutePlats;
+
+  // Create variable and read data - route name and colour
+  // 建立變量並讀取資料：綫路名稱、顔色
+  let routeName = "";
+  let routeColor = Color(0, 0, 0, 0);
+  if (plats[1] != undefined && plats[1].route != undefined) {
+    routeName = plats[1].route.name;
+    routeColor = Color(plats[1].route.color);
+  }
+
+  // Draw a very long rectangle as the line shape
+  // 畫一個很長的長方形，作為路綫形狀
+  g.setColor(Color(routeColor));
+  g.fillRect(200, 190, 1600, 20);
+
+  // Create variable and calculate - gap between station names on route map, and text width limit
+  // 建立變量並計算：綫路圖的車站名稱間距與文字闊度限制
+  let stnGap = 0, stnTextLimit = 2000;
+  stnGap = 1600 / (plats.length - 1);
+  stnTextLimit = Math.min(0.95 * stnGap, 300);
+
+  // Loop code - draw stations onto the route map one by one
+  // 循環程式碼：逐個繪製綫路圖上的車站
+  for (let i = 0, a = 0; i < plats.length; i++, a += stnGap) {
+
+    // Stop the loop when the position of the station mark is out of the route map
+    // 如車站標記位置超過綫路長度，停止循環程式碼
+    if (a >= 200 + 1600)
+      break;
+
+    // Skip this platform if its info is not defined
+    // 如該月台資料未定義，忽略該月台
+    if (plats[i] == undefined || plats[i].station == undefined)
+      continue;
+
+    // Draw a circle as station mark. This part draws the outline only. The light effect will be drawn later
+    // 繪製圓圈，作為車站標記（這裏只畫輪廓，裏面的燈光稍後再畫）
+    g.setStroke(BasicStroke(4));
+    g.setColor(Color.decode("#000000"));
+    g.drawOval(185 + a, 185, 30, 30);
+
+    // Read station name
+    // 讀取車站名稱
+    let next = "", nextZh = "", nextEn = "";
+    try {
+      next = plats[i].station.name;
+    }
+    catch {
+      if (SHOW_MESSAGE) MinecraftClient.displayMessage(
+        "Error L2: Can't get station name. Make sure 1. All platforms are inside station range; 2. All stations are named",
+        false);
+    }
+    try {
+      nextZh = TextUtil.getCjkParts(next);
+      nextEn = TextUtil.getNonCjkParts(next);
+    }
+    catch {
+      if (SHOW_MESSAGE) MinecraftClient.displayMessage(
+        "Error L3: Can't detect English/Chinese-Japanese-Korean station names. Please use \"|\" to separate English and CJK parts",
+        false);
+    }
+
+    // Draw station name
+    // 繪製車站名稱
+    g.setColor(Color.decode("#564c61"));
+    g.setFont(SANS.deriveFont(0, 30));
+    let nextZhY = 190 + 80;
+    AlignText(g, nextZh, 185 + a + 15, nextZhY, stnTextLimit, "center");
+    g.setFont(SANS.deriveFont(0, 20));
+    AlignText(g, nextEn, 185 + a + 15, nextZhY + 40, stnTextLimit, "center");
+
+    // Read transfer info
+    // 讀取轉乘資訊
+    let trans = [];
+    if (IS_MTR4)
+      try {
+        trans = plats[i].routeInterchanges;
+      }
+      catch {
+        if (SHOW_MESSAGE) MinecraftClient.displayMessage("Error L4: Can't get transfer list", false);
+      }
+    else
+      trans = getMTR3TransferList(plats, i, routeName, routeColor);
+
+    // Draw transfer info
+    // 繪製轉乘資訊
+    // Loop code - draw interchange routes of this station one by one
+    // 循環程式碼：逐個繪製此站的可轉乘綫路
+    g.setFont(SANS.deriveFont(0, 15));
+    if (trans.length > 0) {
+
+      // Show the routes in 1 column if there are 4 or less of them
+      // 如可轉乘綫路少於或等於4條，即以單一欄顯示
+      if (trans.length <= 4)
+        for (let j = 0; j < trans.length; j++) {
+          g.setColor(Color(trans[j].color));
+          // Math formulae is not simplified, just for future adjustment
+          // 為便利調校數值，這裏未將數學公式化簡
+          AlignShape(g, "rect", 185 + a + 15, 150 - j * 26, stnTextLimit * 0.6 + 6, 22, "center");
+          g.setColor(Color.decode("#e8f2f0"));
+          AlignText(g, trans[j].name, 185 + a + 15, 167 - j * 26, stnTextLimit * 0.6, "center");
+        }
+
+      // Show the routes in 2 columns if there are more than 4 of them
+      // 如可轉乘綫路多於4條，即以雙欄顯示
+      else {
+        for (let j = 0; j < 4; j++) {
+          g.setColor(Color(trans[j].color));
+          AlignShape(g, "rect", 185 + a + 15 - stnTextLimit * 0.6 / 4 - 3, 150 - j * 26, stnTextLimit * 0.3 + 3, 22, "center");
+          g.setColor(Color.decode("#e8f2f0"));
+          AlignText(g, trans[j].name, 185 + a + 15 - stnTextLimit * 0.6 / 4 - 3, 167 - j * 26, stnTextLimit * 0.3, "center");
+        }
+        for (let j = 4; j < trans.length; j++) {
+
+          // Skip the remaining routes if there are more than 8 of them
+          // 如多於8條，餘下的綫路不會顯示
+          if (j > 7)
+            break;
+
+          g.setColor(Color(trans[j].color));
+          AlignShape(g, "rect", 185 + a + 15 + stnTextLimit * 0.6 / 4 + 3, 150 - (j - 4) * 26, stnTextLimit * 0.3 + 3, 22, "center");
+          g.setColor(Color.decode("#e8f2f0"));
+          AlignText(g, trans[j].name, 185 + a + 15 + stnTextLimit * 0.6 / 4 + 3, 167 - (j - 4) * 26, stnTextLimit * 0.3, "center");
+        }
+      }
+    }
+  }
+
+  // Door opening indicator. This part draws the outline only. The light effect will be drawn later
+  // 車門開啟指示燈（這裏只畫輪廓，裏面的燈光稍後再畫）
+  g.setStroke(BasicStroke(4));
+  g.setColor(Color.decode("#000000"));
+  g.drawOval(20, 20, 30, 30);
+
+  // Text beside the door opening indicator
+  // 車門開啟指示燈旁的文字
+  g.setColor(Color.decode("#564c61"));
+  g.setFont(SANS.deriveFont(0, 24));
+  g.drawString("請在這邊落車", 59, 47);
+  g.setFont(SANS.deriveFont(0, 16));
+  g.drawString("Please exit this side", 208, 47);
+
+  // Adjust brightness of all items above
+  // 調校上述所有內容的亮度
+  g.setColor(Color(0, 0, 0, 1 - BRIGHTNESS / 100));
+  g.fillRect(0, 0, 2000, 400);
+
+  // Loop code - draw the light effect of station marks one by one
+  // 循環程式碼：逐個繪製車站圓圈內的燈光
+  for (let i = 0, a = 0; i < plats.length; i++, a += stnGap) {
+
+    // Reduce the platform index by 1 to keep the lights on. Used when the train needs to stop 2 times at the final platform in full journey
+    // 如列車需於全程最後一個月台第二次開門，這裏將月台索引減1，確保綫路圖的燈光繼續亮
+    if (nextStopIndex === routePlats.size())
+      nextStopIndex--;
+
+    // Reset the plaform index for drawing stations. Used in MTR 4, when the route map switches to the next route
+    // 如綫路圖提前切換到下一條綫路（只適用於MTR 4），這裏重置月台索引，以便繪製車站等資訊
+    if (plats === nextRoutePlats)
+      nextStopIndex = 0;
+
+    // Draw lights - red for passed stops， blinking yellow for next stop (when running), fixed yellow for current stop (when stopped), cyan for remaining stops
+    // 繪製燈光：已過站為紅色，行車時下一站為黃色閃燈，停車時當前站為固定黃色，餘下車站為青綠色
+    // When returning to / leaving depot, use yellow to indicate nearest stop. Other stops will have no lights (grey)
+    // 返回/離開車廠時，只用黃色標記最近的車站，餘下車站均為灰色
+    g.setColor(Color.decode(isInDepot ? "#404040" : a < stnGap * nextStopIndex ? "#e00000" : "#00e0a0"));
+    g.fillOval(reverseMap ? 2000 - 26 - (185 + a + 2) : 185 + a + 2, 185 + 2, 26, 26);
+    g.setColor(Color.decode((onOffNow == "on" || hasArrived) ? "#f0a000" : "#404040"));
+    g.fillOval(reverseMap ? 2000 - 26 - (185 + stnGap * nextStopIndex + 2) : 185 + stnGap * nextStopIndex + 2, 185 + 2, 26, 26);
+  }
+
+  // Draw light inside the door opening indicator
+  // 繪製車門開啟指示燈內的燈光
+  g.setColor(Color.decode("#404040"));
+  if (door === "both")
+    g.setColor(Color.decode("#f0a000"));
+  else if (door === "left") {
+    if (side === "left")
+      g.setColor(Color.decode("#f0a000"));
+  }
+  else if (door === "right") {
+    if (side === "right")
+      g.setColor(Color.decode("#f0a000"));
+  }
+  g.fillOval(22, 22, 26, 26);
+}
+
+
+// ------------------------------[M] USEFUL FUNCTIONS | 實用函數-----------------------------------
+
+// A function that reads transfer info. Used in MTR 3 only
+// 此函數會讀取轉乘資訊（只適用於MTR 3）
+function getMTR3TransferList(plats, nextStopIndex, routeName, routeColor) {
+
+  let routesInStn;
+  let transferList = [];
+
+  // Get the list of all routes of a station from game cache
+  // 讀取游戲緩存內某一車站的所有綫路
+  try {
+    for (let stnAndRoutes of MTRClientData.DATA_CACHE.stationIdToRoutes.entrySet())
+      if (stnAndRoutes.getKey() == plats.get(nextStopIndex).station.id)
+        routesInStn = stnAndRoutes.getValue();
+  }
+  catch {
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage("Error M1: Can't get transfer list from game cache", false);
+  }
+
+  // Convert colour format for comparing
+  // 轉換顔色格式，用於比較
+  function toRGB24(color) {
+    if (color == undefined)
+      return;
+    if (typeof color === "number")
+      return (color & 0xFFFFFF);
+    if (typeof color.getRGB === "function")
+      return (color.getRGB() & 0xFFFFFF);
+    return;
+  }
+
+  // Check if the two colours are same
+  // 檢查兩個顔色是否相同
+  function sameColor(color1, color2) {
+    return (toRGB24(color1) === toRGB24(color2));
+  }
+
+  // If the name and colour of the route is different from the train's current route, store it into the transfer list
+  // 如果綫路名稱、顔色不同於列車當前行車綫路，即裝入轉乘綫路列表
+  if (routesInStn != undefined) {
+    for (let routeInStn of routesInStn.values())
+      if (routeInStn.name !== TextUtil.getNonExtraParts(routeName) && !sameColor(routeInStn.color, routeColor))
+        transferList.push({
+          name: routeInStn.name,
+          color: new Color(routeInStn.color)
+        });
+  }
+
+  return transferList;
+}
+
+// A function that aligns text to left / center / right, and squeezes it to a certain width
+// 此函數會將文字對齊於左/中/右，並壓縮至指定的闊度以內
+function AlignText(g, text, x, y, wLimit, align) {
+
+  let xNew = 0, yNew = 0, wNow = 0, wNew = 0;
+
+  try {
+    wNow = g.getFontMetrics().stringWidth(text);
+  }
+  catch {
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage("Error M2: Can't read text for AlignText. Make sure the text you used is really text", false);
+  }
+
+  if (wLimit > 0 && wNow > wLimit) {
+    transform0 = g.getTransform();
+    g.scale(wLimit / wNow, 1);
+    x /= wLimit / wNow;
+  }
+
+  try {
+    wNew = g.getFontMetrics().stringWidth(text);
+  }
+  catch {
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage("Error M2: Can't read text for AlignText. Make sure the text you used is really text", false);
+  }
+
+  if (align === "center")
+    xNew = x - wNew / 2;
+  else if (align === "right")
+    xNew = x - wNew;
+  else
+    xNew = x;
+
+  yNew = y; // y value is reserved for future use and not calculated for now | y坐標留給未來使用，暫不作處理
+
+  g.drawString(text, xNew, yNew);
+
+  if (wLimit > 0 && wNow > wLimit) {
+    g.scale(1 / (wLimit / wNow), 1);
+    g.setTransform(transform0);
+  }
+}
+
+// A function that aligns shape to left / center / right
+// 此函數會將形狀對齊於左/中/右
+function AlignShape(g, shape, x, y, w, h, align) {
+
+  let xNew = 0, yNew = 0;
+
+  if (align === "center")
+    xNew = x - w / 2;
+  else if (align === "right")
+    xNew = x - w;
+  else
+    xNew = x;
+
+  yNew = y; // y value is reserved for future use and not calculated for now | y坐標留給未來使用，暫不作處理
+
+  if (shape === "rect")
+    g.fillRect(xNew, yNew, w, h);
+  else if (shape === "oval")
+    g.fillOval(xNew, yNew, w, h);
+}

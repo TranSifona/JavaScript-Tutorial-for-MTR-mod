@@ -1,0 +1,696 @@
+// MTR模组JS教程-示例代码（显示屏-单线闪灯路线图v3）
+// 2026年-当前 仙芳佳全域通达铁路、乐文彩雨 版权所有
+// 作者b站：https://space.bilibili.com/104383166
+// 使用时请遵守MIT开源协议
+
+// 资源包介绍及下载链接
+// https://modrinth.com/resourcepack/mtr-mod-m-train-with-infopanels
+// 更多仙全铁研究资源、实用工具等
+// https://transifona.pages.dev
+
+// 建议使用以下游戏及模组版本：
+// Minecraft Java 1.19.2
+// fabric 0.17.2
+// fabric api 0.77.0
+// MTR 3.2.2 hotfix 1
+// ANTE 1.1.0
+// --- 或者 ---
+// Minecraft Java 1.20.1
+// fabric 0.17.3
+// fabric api 0.92.12
+// MTR 4.0.5
+// JCM 2.2.5
+
+
+// --------------------------【 [A] 玩 家 自 定 义 选 项 】-------------------------------
+
+// 创建常数：是否在游戏画面显示信息，主要用于报错
+const SHOW_MESSAGE = true;
+
+// 创建常数列表：哪一边的车门开启（相对于离开车厂时的前进方向）
+// MTR模组难以预测下一站的开门方向，因为要实时检测车身旁边是否有站台方块
+// 如果你想让路线图提前显示下一站的开门方向信息，可以像这样，预先设置每一站的开门方向
+// --- 重要：列表里项目的数量必须与列车全程停靠的站台数量一致，返程需重复计算！---
+const CUSTOM_DOOR_DATA = [
+  "both", // 两边都开门
+  "left", // 左边开门
+  "right" // 右边开门
+];
+
+// 创建常数：是否启用自定义开门方向列表
+const USE_CUSTOM_DOOR_DATA = false;
+
+// 创建常数：是否使用固定路线图（回程时路线图与去程一致）
+// 主要用于由LED灯珠组成的闪灯图
+// --- 重要：如启用，列车全程只允许行走两条路线：一条去程、一条回程，且途经车站必须相同！---
+const USE_FIXED_MAP = false;
+
+// 创建常数：路线图背景亮度（0-100）
+// 推荐：全屏LCD（90）、仅LED灯珠发光（55）
+const BRIGHTNESS = 90;
+
+
+// ----------------------------【 [B] 导 入 外 部 资 源 】---------------------------------
+
+// 导入一些Java资源，用于绘图或进行部分数学运算
+importPackage(java.awt);
+importPackage(java.awt.geom);
+importPackage(java.lang.math);
+
+// 导入模组内置的display_helper.js，用于辅助显示屏的创建
+include(Resources.id("mtrsteamloco:scripts/display_helper.js"));
+
+
+// ---------------------------【 [C] 全 局 常 数 与 变 量 】--------------------------------
+
+// 创建变量，稍后用于储存部分代码的报错状态
+let CANT_GET_MTR_VER = false, CANT_CALC_SCREEN = false;
+
+// 检测当前MTR模组版本是3还是4
+let MTR_VER_FULL = "";
+let MTR_VER = 3;
+try {
+  MTR_VER_FULL = String(Resources.getMTRVersion());
+  MTR_VER = parseInt(/^(\d+)/.exec(MTR_VER_FULL)[1], 10);
+}
+catch {
+  CANT_GET_MTR_VER = true;
+}
+const IS_MTR4 = MTR_VER >= 4;
+
+// 创建变量：当前和上一条路线的信息
+let routePlats = [], prevRoutePlats = [];
+let hasPrevRoutePlats = false, reverseMap = false;
+
+
+// ------------------------------【 [D] 显 示 屏 参 数 】-----------------------------------
+
+// 以下参数默认适配5门M-Train，可使用条件检测适配其它车型
+
+// 识别当前列车的车型，MODEL常数需在mtr_custom_resources.json预先创建
+let move = { x: 0.0, y: 0.0, z: 0.0 };
+if (MODEL != undefined && MODEL === "k_train") {
+  move.x = 0.07;
+  move.y = 0.004;
+}
+
+// 左侧门上路线图面板的尺寸与位置
+let routeMapLeftConfig = {
+  "version": 1,
+  "texSize": [2000, 400],
+  "slots": [
+    {
+      "name": "route-map-left",
+      "texArea": [0, 0, 2000, 400],
+
+      // pos控制显示屏每个顶点的位置
+      // 有四个顶点，代表：左上、左下、右下、右上（相对于显示屏形状）
+      // 每个顶点的坐标有三个数值，代表：往左、往上、往前（相对于列车前进方向）
+      "pos": [
+        [
+          [0.623 - move.x, 2.109 + move.y, -0.75 + move.z],
+          [0.798 - move.x, 2.008 + move.y, -0.75 + move.z],
+          [0.798 - move.x, 2.008 + move.y, 0.75 + move.z],
+          [0.623 - move.x, 2.109 + move.y, 0.75 + move.z]
+        ]
+      ],
+
+      // offsets控制上述显示屏的复制数量与平移距离
+      // 每个复制品的坐标有三个数值，代表：往左、往上、往前（相对于列车前进方向）
+      "offsets": [
+        [0.0, 0.0, 10.0],
+        [0.0, 0.0, 5.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, -5.0],
+        [0.0, 0.0, -10.0]
+      ]
+    }
+  ]
+};
+
+// 右侧门上路线图面板的尺寸与位置
+let routeMapRightConfig = {
+  "version": 1,
+  "texSize": [2000, 400],
+  "slots": [
+    {
+      "name": "route-map-right",
+      "texArea": [0, 0, 2000, 400],
+      "pos": [
+        [
+          [-0.623 + move.x, 2.109 + move.y, 0.75 + move.z],
+          [-0.798 + move.x, 2.008 + move.y, 0.75 + move.z],
+          [-0.798 + move.x, 2.008 + move.y, -0.75 + move.z],
+          [-0.623 + move.x, 2.109 + move.y, -0.75 + move.z]
+        ]
+      ],
+      "offsets": [
+        [0.0, 0.0, 10.0],
+        [0.0, 0.0, 5.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, -5.0],
+        [0.0, 0.0, -10.0]
+      ]
+    }
+  ]
+};
+
+// 调用模组内置的display_helper.js，处理显示屏参数
+var routeMapLeftGenerator, routeMapRightGenerator;
+try {
+  routeMapLeftGenerator = new DisplayHelper(routeMapLeftConfig);
+  routeMapRightGenerator = new DisplayHelper(routeMapRightConfig);
+}
+catch {
+  CANT_CALC_SCREEN = true;
+}
+
+
+// ----------------------------【 [E] 调 用 渲 染 工 具 】---------------------------------
+
+// 创建一些资源，用于渲染
+function create(ctx, state, train) {
+
+  // 在游戏聊天界面显示信息
+  if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁提示：少量报错可忽略", false);
+  if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁提示：如需隐藏报错信息，请修改main.js的“玩家自定义选项”模块", false);
+
+  // 显示报错信息：无法获取MTR模组版本
+  if (CANT_GET_MTR_VER)
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错C1：无法获取MTR模组版本，可能你用了修改版MTR模组？", false);
+
+  // 显示报错信息：无法识别车型
+  if (MODEL == undefined)
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错D1：无法识别车型，显示屏位置将跟随5门M-Train", false);
+
+  // 显示报错信息：无法计算显示屏尺寸或位置
+  if (CANT_CALC_SCREEN)
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错D2：无法计算显示屏尺寸或位置，请检查显示屏参数是否正确，并确认MTR模组不是修改版", false);
+
+  // 设置屏幕刷新率，每0.05秒更新一次
+  state.refreshRate = new RateLimit(0.05);
+
+  // 创建CycleTracker，在不同状态（如：灯灭(0.5秒)、灯亮(0.5秒)）之间切换
+  state.onOffCycle = new CycleTracker(["off", 0.5, "on", 0.5]);
+
+  // 将显示屏信息装进state（模组内部处理用）
+  state.routeMapLeft = routeMapLeftGenerator.create();
+  state.routeMapRight = routeMapRightGenerator.create();
+}
+
+// 正式开始渲染
+function render(ctx, state, train) {
+
+  // 创建画笔，稍后用于绘制显示屏画面
+  let gRML, gRMR;
+  try {
+    gRML = state.routeMapLeft.graphicsFor("route-map-left");
+    gRMR = state.routeMapRight.graphicsFor("route-map-right");
+  }
+  catch {
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错E1：graphicsFor错误，请尝试坐几站后，刷新路线并清除车辆", false);
+  }
+
+  // 开启画面抗锯齿效果
+  try {
+    gRML.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+    gRMR.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+  }
+  catch {
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错E2：setRenderingHint错误，请尝试坐几站后，刷新路线并清除车辆", false);
+  }
+
+  // 每refreshRate秒更新一次
+  if (state.refreshRate.shouldUpdate()) {
+
+    // 让onOffCycle开始计时
+    state.onOffCycle.tick();
+
+
+    // --------------------------【 [H] 读 取 游 戏 数 据 】-------------------------------
+
+    // 创建变量并读取数据：列车已行驶距离
+    let distancePassed = 0;
+    try {
+      distancePassed = train.railProgress();
+    }
+    catch {
+      if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错H1：无法获取车辆已行驶距离", false);
+    }
+
+    // 读取数据：列车在当前路线停靠的所有站台
+    try {
+      routePlats = train.getThisRoutePlatforms();
+    }
+    catch {
+      if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错H2：无法获取当前路线站台列表", false);
+    }
+
+    // 创建变量并读取数据：前方最近的站台索引（只考虑当前路线）
+    let nextStopIndex = 0;
+    if (train.getThisRoutePlatformsNextIndex() != undefined)
+      try {
+        nextStopIndex = train.getThisRoutePlatformsNextIndex();
+      }
+      catch {
+        if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错H3：无法获取（当前路线内）前方最近的站台索引", false);
+      }
+
+    // 创建变量并读取数据：列车是否已到站
+    let hasArrived = false;
+    if (nextStopIndex < routePlats.size()) {
+      try {
+        distanceOfPlatFromStart = routePlats.get(nextStopIndex).distance;
+      }
+      catch {
+        if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错H4：无法获取站台轨道里程", false);
+      }
+      hasArrived = (distancePassed >= distanceOfPlatFromStart - 40 && distancePassed <= distanceOfPlatFromStart + 20);
+    }
+    else if (nextStopIndex >= routePlats.size())
+      hasArrived = true;
+
+    // 创建变量并读取数据：列车在全程停靠的所有站台
+    let allPlats = [];
+    try {
+      allPlats = train.getAllPlatforms();
+    }
+    catch {
+      if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错H5：无法获取全程站台列表", false);
+    }
+
+    // 创建变量并读取数据：前方最近的站台索引（考虑全程的站台）
+    let allPlatsNextIndex = 0;
+    if (train.getAllPlatformsNextIndex() != undefined)
+      try {
+        allPlatsNextIndex = train.getAllPlatformsNextIndex();
+      }
+      catch {
+        if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错H6：无法获取（全程范围）前方最近的站台索引", false);
+      }
+
+    // 在“固定路线图”模式下，获取第一程的路线图，并判定是否需要将闪灯图LED颜色顺序左右反过来（用于回程）
+    if (USE_FIXED_MAP && !hasPrevRoutePlats && allPlatsNextIndex === 1) {
+      prevRoutePlats = routePlats;
+      hasPrevRoutePlats = true;
+    }
+    if (allPlatsNextIndex === 0) {
+      hasPrevRoutePlats = false;
+    }
+    if (USE_FIXED_MAP) {
+      reverseMap = (nextStopIndex !== allPlatsNextIndex && hasPrevRoutePlats);
+    }
+    if (USE_FIXED_MAP && reverseMap) {
+      routePlats = prevRoutePlats;
+    }
+
+    // 创建变量并读取数据：下一站是否为车厂
+    let isNextDepot = false;
+    isNextDepot = ((allPlatsNextIndex === allPlats.size() - 1) && hasArrived);
+
+    // 创建变量并读取数据：列车是否在车厂停靠，或正在离开/返回车厂
+    let isInDepot = false;
+    isInDepot = (allPlatsNextIndex === 0 && !hasArrived) || (allPlatsNextIndex >= allPlats.size());
+
+    // 创建变量并读取数据：下一条路线的信息（仅适用于MTR 4）
+    let shouldShowNextRoute = false;
+    let nextRoutePlats = [];
+    if (IS_MTR4) {
+      shouldShowNextRoute = (nextStopIndex === routePlats.length - 1 && hasArrived && !isNextDepot);
+      if (!USE_FIXED_MAP)
+        try {
+          nextRoutePlats = train.getNextRoutePlatforms();
+        }
+        catch {
+          if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错H7：无法获取下一条路线的站台列表", false);
+        }
+    }
+
+    // 创建变量：哪一边的车门开启
+    let door = "none";
+
+    // 根据自定义列表，获取下一站的开门方向
+    if (USE_CUSTOM_DOOR_DATA) {
+      if (allPlatsNextIndex < allPlats.size())
+        try {
+          door = CUSTOM_DOOR_DATA[allPlatsNextIndex];
+        }
+        catch {
+          if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错H8：自定义开门方向列表项目数量与全程站台数量不一致", false);
+        }
+    }
+    // 如果不用自定义列表，列车只会在到站停下时，根据站台方块位置判断开门方向
+    else {
+      for (let i = 0; i < train.trainCars(); i++) {
+        if (train.doorLeftOpen[i] && train.doorRightOpen[i])
+          door = "both";
+        else if (train.doorLeftOpen[i])
+          door = "left";
+        else if (train.doorRightOpen[i])
+          door = "right";
+      }
+    }
+
+    // 调用函数，绘制显示屏
+    DrawRouteMap(gRML, state, routePlats, nextStopIndex, hasArrived, shouldShowNextRoute, nextRoutePlats, isNextDepot, isInDepot, door, "left");
+    DrawRouteMap(gRMR, state, routePlats, nextStopIndex, hasArrived, shouldShowNextRoute, nextRoutePlats, isNextDepot, isInDepot, door, "right");
+
+    // 更新显示屏状态
+    state.routeMapLeft.upload();
+    state.routeMapRight.upload();
+  }
+
+  // 逐个车厢上传显示屏
+  for (let i = 0; i < train.trainCars(); i++) {
+    ctx.drawCarModel(state.routeMapLeft.model, i, null);
+    ctx.drawCarModel(state.routeMapRight.model, i, null);
+  }
+}
+
+// 渲染完成后，清理不必要的资源
+function dispose(ctx, state, train) {
+  state.routeMapLeft.close();
+  state.routeMapRight.close();
+}
+
+
+// ----------------------------【 [J] 图 形 样 式 常 数 】---------------------------------
+
+// 创建颜色常数
+// 此模板并没有调用颜色常数，如需调用可使用g.setColor(颜色常数名称);
+const WHITE = Color(240 / 255, 240 / 255, 240 / 255),
+  CYAN = Color.decode("#0faa9b");
+
+// 创建图片常数
+// 此模板并没有调用图片常数，如需调用可使用g.drawImage(图片常数名称, x坐标, y坐标, 宽, 高, null);
+// --- 重要：自定义路径不能包含大写字母，且后缀必须为png或jpeg！---
+// const IMAGE_1 = Resources.readBufferedImage(Resources.idRelative("图片文件路径"));
+
+// 创建字体常数
+const SERIF = Resources.getSystemFont("Noto Serif"),
+  SANS = Resources.getSystemFont("Noto Sans");
+// --- 重要：自定义路径不能包含大写字母！---
+// const FONT_1 = Resources.readFont(Resources.idr("字体文件路径"));
+
+
+// ---------------------------【 [L] 绘 制 路 线 图 面 板 】--------------------------------
+
+// 绘制路线图面板用的主函数
+function DrawRouteMap(g, state, routePlats, nextStopIndex, hasArrived, shouldShowNextRoute, nextRoutePlats, isNextDepot, isInDepot, door, side) {
+
+  // 清空面板，全部填充为白色，作为背景
+  g.setColor(Color.decode("#e8f2f0"));
+  g.fillRect(0, 0, 2000, 400);
+
+  // 读取onOffCycle当前的状态（灯灭/灯亮）
+  let onOffNow = "off";
+  try {
+    onOffNow = state.onOffCycle.stateNow();
+  }
+  catch {
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错L1：无法获取LED开关状态，请检查onOffCycle里的状态名称是否正确", false);
+  }
+
+  // 创建变量：读取哪一条路线的站台列表
+  // 用于在列车到达当前路线的最后一站时，将路线图提前切换到下一条路线（仅适用于MTR 4）
+  let plats = (shouldShowNextRoute && !USE_FIXED_MAP) ? nextRoutePlats : routePlats;
+
+  // 当列车到达全程最后一站时，将当前路线的信息装进prevRoutePlats
+  // 确保列车稍后返回车厂时，路线图仍然继续显示
+  if (hasArrived && isNextDepot && !USE_FIXED_MAP)
+    prevRoutePlats = routePlats;
+
+  // 当列车正在返回车厂时，路线图调取prevRoutePlats的信息
+  if (isInDepot && nextStopIndex === routePlats.length)
+    plats = prevRoutePlats;
+
+  // 创建变量并读取数据：路线名称、颜色
+  let routeName = "";
+  let routeColor = Color(0, 0, 0, 0);
+  if (plats[1] != undefined && plats[1].route != undefined) {
+    routeName = plats[1].route.name;
+    routeColor = Color(plats[1].route.color);
+  }
+
+  // 填充一个很细长的长方形，作为路线形状
+  g.setColor(Color(routeColor));
+  g.fillRect(200, 190, 1600, 20);
+
+  // 创建变量并计算：路线图的车站名称间距与文字宽度限制
+  let stnGap = 0, stnTextLimit = 2000;
+  stnGap = 1600 / (plats.length - 1);
+  stnTextLimit = Math.min(0.95 * stnGap, 300);
+
+  // 循环代码：逐个绘制路线图上的车站
+  for (let i = 0, a = 0; i < plats.length; i++, a += stnGap) {
+
+    // 如车站标记位置超出路线长度，停止循环代码
+    if (a >= 200 + 1600)
+      break;
+
+    // 如该站台信息未定义，跳过这个站台
+    if (plats[i] == undefined || plats[i].station == undefined)
+      continue;
+
+    // 绘制圆圈，作为车站标记（这里只画轮廓，里面的灯光稍后再画）
+    g.setStroke(BasicStroke(4));
+    g.setColor(Color.decode("#000000"));
+    g.drawOval(185 + a, 185, 30, 30);
+
+    // 读取车站名称
+    let next = "", nextZh = "", nextEn = "";
+    try {
+      next = plats[i].station.name;
+    }
+    catch {
+      if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错L2：无法获取车站名称，请确认所有停靠站台都在车站范围内，且已命名", false);
+    }
+    try {
+      nextZh = TextUtil.getCjkParts(next);
+      nextEn = TextUtil.getNonCjkParts(next);
+    }
+    catch {
+      if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错L3：无法识别中英文站名，请在命名时使用\"|\"分开中英文部分", false);
+    }
+
+    // 绘制车站名称
+    g.setColor(Color.decode("#564c61"));
+    g.setFont(SANS.deriveFont(0, 30));
+    let nextZhY = 190 + 80;
+    AlignText(g, nextZh, 185 + a + 15, nextZhY, stnTextLimit, "center");
+    g.setFont(SANS.deriveFont(0, 20));
+    AlignText(g, nextEn, 185 + a + 15, nextZhY + 40, stnTextLimit, "center");
+
+    // 读取换乘信息
+    let trans = [];
+    if (IS_MTR4)
+      try {
+        trans = plats[i].routeInterchanges;
+      }
+      catch {
+        if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错L4：无法获取换乘路线列表", false);
+      }
+    else
+      trans = getMTR3TransferList(plats, i, routeName, routeColor);
+
+    // 绘制换乘信息
+    // 循环代码：逐个绘制该站的可换乘路线
+    g.setFont(SANS.deriveFont(0, 15));
+    if (trans.length > 0) {
+
+      // 如果可换乘路线少于或等于4条，就以单列显示
+      if (trans.length <= 4)
+        for (let j = 0; j < trans.length; j++) {
+          g.setColor(Color(trans[j].color));
+          // 为了方便调数值，这里没有将数学公式化简
+          AlignShape(g, "rect", 185 + a + 15, 150 - j * 26, stnTextLimit * 0.6 + 6, 22, "center");
+          g.setColor(Color.decode("#e8f2f0"));
+          AlignText(g, trans[j].name, 185 + a + 15, 167 - j * 26, stnTextLimit * 0.6, "center");
+        }
+
+      // 如果可换乘路线多于4条，就以双列显示
+      else {
+        for (let j = 0; j < 4; j++) {
+          g.setColor(Color(trans[j].color));
+          AlignShape(g, "rect", 185 + a + 15 - stnTextLimit * 0.6 / 4 - 3, 150 - j * 26, stnTextLimit * 0.3 + 3, 22, "center");
+          g.setColor(Color.decode("#e8f2f0"));
+          AlignText(g, trans[j].name, 185 + a + 15 - stnTextLimit * 0.6 / 4 - 3, 167 - j * 26, stnTextLimit * 0.3, "center");
+        }
+        for (let j = 4; j < trans.length; j++) {
+
+          // 如多于8条，超出的路线不会显示
+          if (j > 7)
+            break;
+
+          g.setColor(Color(trans[j].color));
+          AlignShape(g, "rect", 185 + a + 15 + stnTextLimit * 0.6 / 4 + 3, 150 - (j - 4) * 26, stnTextLimit * 0.3 + 3, 22, "center");
+          g.setColor(Color.decode("#e8f2f0"));
+          AlignText(g, trans[j].name, 185 + a + 15 + stnTextLimit * 0.6 / 4 + 3, 167 - (j - 4) * 26, stnTextLimit * 0.3, "center");
+        }
+      }
+    }
+  }
+
+  // 车门开启指示灯（这里只画轮廓，里面的灯光稍后再画）
+  g.setStroke(BasicStroke(4));
+  g.setColor(Color.decode("#000000"));
+  g.drawOval(20, 20, 30, 30);
+
+  // 车门开启指示灯旁的文字
+  g.setColor(Color.decode("#564c61"));
+  g.setFont(SANS.deriveFont(0, 24));
+  g.drawString("请在这边下车", 59, 47);
+  g.setFont(SANS.deriveFont(0, 16));
+  g.drawString("Please exit this side", 208, 47);
+
+  // 调整以上所有东西的亮度
+  g.setColor(Color(0, 0, 0, 1 - BRIGHTNESS / 100));
+  g.fillRect(0, 0, 2000, 400);
+
+  // 循环代码：逐个绘制车站圆圈内的灯光
+  for (let i = 0, a = 0; i < plats.length; i++, a += stnGap) {
+
+    // 若列车需在全程最后一个站台第二次开门，
+    // 这里将站台索引减1，确保路线图的灯光继续亮着
+    if (nextStopIndex === routePlats.size())
+      nextStopIndex--;
+
+    // 若路线图提前切换到下一条路线（仅适用于MTR 4），
+    // 这里重置站台索引，以便绘制下一条路线图
+    if (plats === nextRoutePlats)
+      nextStopIndex = 0;
+
+    // 绘制灯光
+    // 已过车站为红色，行驶时的下一站为黄色闪灯，停站时的当前站为固定黄色，剩余车站为青绿色
+    // 返回/离开车厂时，仅使用黄色标记最近的车站，其余车站均为灰色
+    g.setColor(Color.decode(isInDepot ? "#404040" : a < stnGap * nextStopIndex ? "#e00000" : "#00e0a0"));
+    g.fillOval(reverseMap ? 2000 - 26 - (185 + a + 2) : 185 + a + 2, 185 + 2, 26, 26);
+    g.setColor(Color.decode((onOffNow == "on" || hasArrived) ? "#f0a000" : "#404040"));
+    g.fillOval(reverseMap ? 2000 - 26 - (185 + stnGap * nextStopIndex + 2) : 185 + stnGap * nextStopIndex + 2, 185 + 2, 26, 26);
+  }
+
+  // 绘制车门开启指示灯内的灯光
+  g.setColor(Color.decode("#404040"));
+  if (door === "both")
+    g.setColor(Color.decode("#f0a000"));
+  else if (door === "left") {
+    if (side === "left")
+      g.setColor(Color.decode("#f0a000"));
+  }
+  else if (door === "right") {
+    if (side === "right")
+      g.setColor(Color.decode("#f0a000"));
+  }
+  g.fillOval(22, 22, 26, 26);
+}
+
+
+// -------------------------------【 [M] 实 用 函 数 】------------------------------------
+
+// 该函数用于获取换乘信息（只有MTR 3需要这个）
+function getMTR3TransferList(plats, nextStopIndex, routeName, routeColor) {
+
+  let routesInStn;
+  let transferList = [];
+
+  // 读取游戏缓存里某一车站的所有路线
+  try {
+    for (let stnAndRoutes of MTRClientData.DATA_CACHE.stationIdToRoutes.entrySet())
+      if (stnAndRoutes.getKey() == plats.get(nextStopIndex).station.id)
+        routesInStn = stnAndRoutes.getValue();
+  }
+  catch {
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错M1：无法从游戏缓存获取换乘路线列表", false);
+  }
+
+  // 转换颜色格式，用于比较
+  function toRGB24(color) {
+    if (color == undefined)
+      return;
+    if (typeof color === "number")
+      return (color & 0xFFFFFF);
+    if (typeof color.getRGB === "function")
+      return (color.getRGB() & 0xFFFFFF);
+    return;
+  }
+
+  // 比较两个颜色是否相同
+  function sameColor(color1, color2) {
+    return (toRGB24(color1) === toRGB24(color2));
+  }
+
+  // 如果路线名称、颜色与列车当前行驶路线不同，就装进换乘路线列表
+  if (routesInStn != undefined) {
+    for (let routeInStn of routesInStn.values())
+      if (routeInStn.name !== TextUtil.getNonExtraParts(routeName) && !sameColor(routeInStn.color, routeColor))
+        transferList.push({
+          name: routeInStn.name,
+          color: new Color(routeInStn.color)
+        });
+  }
+
+  return transferList;
+}
+
+// 该函数用于调整文字对齐方式（左/中/右），并将文字压缩到规定的宽度以内
+// 取代了模板资源包v1的CentreText
+function AlignText(g, text, x, y, wLimit, align) {
+
+  let xNew = 0, yNew = 0, wNow = 0, wNew = 0;
+
+  try {
+    wNow = g.getFontMetrics().stringWidth(text);
+  }
+  catch {
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错M2：无法获取需绘制的文字，请确认AlignText的text参数是一段文字", false);
+  }
+
+  if (wLimit > 0 && wNow > wLimit) {
+    transform0 = g.getTransform();
+    g.scale(wLimit / wNow, 1);
+    x /= wLimit / wNow;
+  }
+
+  try {
+    wNew = g.getFontMetrics().stringWidth(text);
+  }
+  catch {
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错M2：无法获取需绘制的文字，请确认AlignText的text参数是一段文字", false);
+  }
+
+  if (align === "center")
+    xNew = x - wNew / 2;
+  else if (align === "right")
+    xNew = x - wNew;
+  else
+    xNew = x;
+
+  yNew = y; // y坐标预留给新功能用，暂时不处理
+
+  g.drawString(text, xNew, yNew);
+
+  if (wLimit > 0 && wNow > wLimit) {
+    g.scale(1 / (wLimit / wNow), 1);
+    g.setTransform(transform0);
+  }
+}
+
+// 该函数用于调整形状对齐方式（左/中/右）
+function AlignShape(g, shape, x, y, w, h, align) {
+
+  let xNew = 0, yNew = 0;
+
+  if (align === "center")
+    xNew = x - w / 2;
+  else if (align === "right")
+    xNew = x - w;
+  else
+    xNew = x;
+
+  yNew = y; // y坐标预留给新功能用，暂时不处理
+
+  if (shape === "rect")
+    g.fillRect(xNew, yNew, w, h);
+  else if (shape === "oval")
+    g.fillOval(xNew, yNew, w, h);
+}
