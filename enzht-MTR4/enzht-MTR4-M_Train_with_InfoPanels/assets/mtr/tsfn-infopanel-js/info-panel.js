@@ -1,43 +1,70 @@
-// [MTR mod] M-Train with InfoPanels 資趣台 v2.2
+// [MTR mod] M-Train with InfoPanels 資趣台 v3
 // Copyright 2026-present TranSifona & Lewen Choiee
 // Our YouTube channel: https://www.youtube.com/@transifona
 // Use these code in alignment with MIT License | 使用此程式碼時請遵從MIT授權條款
 
 /* [FULL DESCRIPTION OF THIS PACK | 資源包完整資訊] */
 // https://modrinth.com/resourcepack/mtr-mod-m-train-with-infopanels
+/* [MORE RESOURCES & TOOLS | 更多研究資料、實用工具等] */
+// https://transifona.pages.dev
 
-// This is info-panel.js, used for drawing the screen content | info-panel.js用於繪製螢幕內容
+/* [RECOMMENDED VERSIONS | 建議的游戲及mod版本] */
+// Minecraft Java 1.19.2
+// fabric 0.17.2
+// fabric api 0.77.0
+// MTR 3.2.2 hotfix 1
+// ANTE 1.1.0
+// --- Or | 或 ---
+// Minecraft Java 1.20.1
+// fabric 0.17.3
+// fabric api 0.92.12
+// MTR 4.0.5
+// JCM 2.2.5
 
-// Import some Java resources | 載入一些Java資源
 importPackage(java.awt);
 importPackage(java.awt.geom);
 importPackage(java.lang.math);
 
-// A function that draws the screen content | 此函數將會繪製螢幕內容
-function DrawInfoPanel(g, state, routePlats, nextStopIndex, hasArrived, time, isRaining, isNextToDepot, isGoingToDepot) {
-
-  /* [CODE FOR NEXT STATION | 下一站關聯程式碼] */
-  let next = "";
-  let nextZh = "";
-  let nextEn = "";
-  if (routePlats[nextStopIndex] != undefined) {
-    next = routePlats[nextStopIndex].station.name;
-    nextZh = TextUtil.getCjkParts(next);
-    nextEn = TextUtil.getNonCjkParts(next);
-  }
-
-  // Check whether the next stop is depot, to avoid some errors | 檢查下一站是否為車廠，可避免一些錯誤
-  if (isGoingToDepot || isNextToDepot) {
-    nextZh = DEPOT_MAIN_ZH;
-    nextEn = DEPOT_MAIN_EN;
-  }
-
-  // Content to display now and its duration | 現時顯示的畫面及時長
-  let contentNow = state.infoPanelCycle.stateNow();
-  let contentTime = state.infoPanelCycle.stateNowDuration();
+function DrawInfoPanel(g, state, routePlats, nextStopIndex, hasArrived, time, isRaining, isNextDepot, isInDepot) {
 
   // Initialise the screen by filling it with black | 初始化螢幕，全部塗成黑色
   FillBg(g);
+
+  // Content to display now and its duration | 現時顯示的畫面及時長
+  let contentNow = "ad-1";
+  let contentTime = 12.5;
+  try {
+    contentNow = state.infoPanelCycle.stateNow();
+    contentTime = state.infoPanelCycle.stateNowDuration();
+  }
+  catch {
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage("Error K1: Can't get InfoPanel's state. Have you named the states correctly in infoPanelCycle?", false);
+  }
+
+  // Read data about next stop | 讀取下一站資料
+  let next = "", nextZh = "", nextEn = "";
+  try {
+    next = routePlats[nextStopIndex].station.name;
+  }
+  catch {
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage(
+      "Error K2: Can't get station name. Make sure 1. All platforms are inside station range; 2. All stations are named",
+      false);
+  }
+  try {
+    nextZh = TextUtil.getCjkParts(next);
+    nextEn = TextUtil.getNonCjkParts(next);
+  }
+  catch {
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage(
+      "Error K3: Can't detect English/Chinese-Japanese-Korean station names. Please use \"|\" to separate English and CJK parts",
+      false);
+  }
+
+  if (isInDepot || isNextDepot) {
+    nextZh = DEPOT_MAIN_ZH;
+    nextEn = DEPOT_MAIN_EN;
+  }
 
   // Display info about next station or current station | 顯示下一站或已到站資訊
   if (contentNow == "next") {
@@ -138,7 +165,7 @@ function DrawInfoPanel(g, state, routePlats, nextStopIndex, hasArrived, time, is
       FillBg(g);
   }
 
-  if (isGridOn)
+  if (DOTS_ON)
     DrawGrid(g);
 }
 

@@ -2,11 +2,26 @@
 	"custom_trains": {
 		"tsfn_m_train": {
 			"name": "M-Train (Normal) with InfoPanels",
+			"script_texts": [
+				"const MODEL = \"m_train\";"
+			],
 			"script_files": [
 				"mtr:tsfn-infopanel-js/main.js"
 			],
 			"color": "00C000",
 			"base_train_type": "m_train",
+			"rider_offset": 0.0
+		},
+		"tsfn_k_train": {
+			"name": "K-Train (Normal) with InfoPanels",
+			"script_texts": [
+				"const MODEL = \"k_train\";"
+			],
+			"script_files": [
+				"mtr:tsfn-infopanel-js/main.js"
+			],
+			"color": "C0C0C0",
+			"base_train_type": "k_train",
 			"rider_offset": 0.0
 		}
 	}

@@ -1,22 +1,57 @@
-// MTR模组M-Train资趣台v2.2
+/*【如需查看更详细的代码注释，请使用DIY版】*/
+
+// MTR模组M-Train资趣台v3
 // 2026年-当前 仙芳佳全域通达铁路、乐文彩雨 版权所有
 // 作者b站：https://space.bilibili.com/104383166
 // 使用时请遵守MIT开源协议
 
 // 资源包介绍及下载链接
 // https://modrinth.com/resourcepack/mtr-mod-m-train-with-infopanels
+// 更多仙全铁研究资源、实用工具等
+// https://transifona.pages.dev
 
-// 这里是main.js，用于设定显示屏参数及读取游戏数据，并将显示屏渲染到列车上
+// 建议使用以下游戏及模组版本：
+// Minecraft Java 1.19.2
+// fabric 0.17.2
+// fabric api 0.77.0
+// MTR 3.2.2 hotfix 1
+// ANTE 1.1.0
+// --- 或者 ---
+// Minecraft Java 1.20.1
+// fabric 0.17.3
+// fabric api 0.92.12
+// MTR 4.0.5
+// JCM 2.2.5
 
-// 导入模组内置的代码
 include(Resources.id("mtrsteamloco:scripts/display_helper.js"));
 
-// 导入资源包里的其它代码
 include("config.js");
-include("info-panel.js");
 include("formatting.js");
+include("info-panel.js");
+include("route-map.js");
 
-/*【 显 示 屏 参 数 】*/
+let CANT_GET_MTR_VER = false, CANT_CALC_SCREEN = false;
+
+let MTR_VER_FULL = "";
+let MTR_VER = 3;
+try {
+  MTR_VER_FULL = String(Resources.getMTRVersion());
+  MTR_VER = parseInt(/^(\d+)/.exec(MTR_VER_FULL)[1], 10);
+}
+catch {
+  CANT_GET_MTR_VER = true;
+}
+const IS_MTR4 = MTR_VER >= 4;
+
+let routePlats = [], prevRoutePlats = [];
+let hasPrevRoutePlats = false, reverseMap = false;
+
+let move = { x: 0.0, y: 0.0, z: 0.0 };
+if (MODEL != undefined && MODEL === "k_train") {
+  move.x = 0.07;
+  move.y = 0.004;
+}
+
 let infoPanelConfig = {
   "version": 1,
   "texSize": [2000, 400],
@@ -24,24 +59,20 @@ let infoPanelConfig = {
     {
       "name": "info-panel",
       "texArea": [0, 0, 2000, 400],
-
-      // pos控制显示屏每个顶点的位置
       "pos": [
         [
-          [0.6595, 2.088, -0.4],
-          [0.7775, 2.02, -0.4],
-          [0.7775, 2.02, 0.4],
-          [0.6595, 2.088, 0.4]
+          [0.6595 - move.x, 2.088 + move.y, -0.4 + move.z],
+          [0.7775 - move.x, 2.02 + move.y, -0.4 + move.z],
+          [0.7775 - move.x, 2.02 + move.y, 0.4 + move.z],
+          [0.6595 - move.x, 2.088 + move.y, 0.4 + move.z]
         ],
         [
-          [-0.6595, 2.088, 0.4],
-          [-0.7775, 2.02, 0.4],
-          [-0.7775, 2.02, -0.4],
-          [-0.6595, 2.088, -0.4]
+          [-0.6595 + move.x, 2.088 + move.y, 0.4 + move.z],
+          [-0.7775 + move.x, 2.02 + move.y, 0.4 + move.z],
+          [-0.7775 + move.x, 2.02 + move.y, -0.4 + move.z],
+          [-0.6595 + move.x, 2.088 + move.y, -0.4 + move.z]
         ]
       ],
-
-      // offsets控制整个显示屏的平移
       "offsets": [
         [0.0, 0.0, 7.5],
         [0.0, 0.0, 2.5],
@@ -52,51 +83,226 @@ let infoPanelConfig = {
   ]
 };
 
-// 用模组内置的代码处理显示屏参数
-var infoPanelGenerator = new DisplayHelper(infoPanelConfig);
+let routeMapLeftConfig = {
+  "version": 1,
+  "texSize": [2000, 400],
+  "slots": [
+    {
+      "name": "route-map-left",
+      "texArea": [0, 0, 2000, 400],
+      "pos": [
+        [
+          [0.623 - move.x, 2.109 + move.y, -0.75 + move.z],
+          [0.798 - move.x, 2.008 + move.y, -0.75 + move.z],
+          [0.798 - move.x, 2.008 + move.y, 0.75 + move.z],
+          [0.623 - move.x, 2.109 + move.y, 0.75 + move.z]
+        ]
+      ],
+      "offsets": [
+        [0.0, 0.0, 10.0],
+        [0.0, 0.0, 5.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, -5.0],
+        [0.0, 0.0, -10.0]
+      ]
+    }
+  ]
+};
 
-// 创建一些资源，用于渲染
-function create(ctx, state, train) {
-  state.refreshRate = new RateLimit(0.05);
-  state.infoPanelCycle = new CycleTracker(["next", 4.25, "news", 19, "ad-1", 12.5, "weather", 10.5]);
-  state.infoPanel = infoPanelGenerator.create();
+let routeMapRightConfig = {
+  "version": 1,
+  "texSize": [2000, 400],
+  "slots": [
+    {
+      "name": "route-map-right",
+      "texArea": [0, 0, 2000, 400],
+      "pos": [
+        [
+          [-0.623 + move.x, 2.109 + move.y, 0.75 + move.z],
+          [-0.798 + move.x, 2.008 + move.y, 0.75 + move.z],
+          [-0.798 + move.x, 2.008 + move.y, -0.75 + move.z],
+          [-0.623 + move.x, 2.109 + move.y, -0.75 + move.z]
+        ]
+      ],
+      "offsets": [
+        [0.0, 0.0, 10.0],
+        [0.0, 0.0, 5.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, -5.0],
+        [0.0, 0.0, -10.0]
+      ]
+    }
+  ]
+};
+
+var infoPanelGenerator, routeMapLeftGenerator, routeMapRightGenerator;
+try {
+  infoPanelGenerator = new DisplayHelper(infoPanelConfig);
+  routeMapLeftGenerator = new DisplayHelper(routeMapLeftConfig);
+  routeMapRightGenerator = new DisplayHelper(routeMapRightConfig);
+}
+catch {
+  CANT_CALC_SCREEN = true;
 }
 
-// 正式开始渲染
+function create(ctx, state, train) {
+
+  if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁提示：少量报错可忽略", false);
+  if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁提示：如需隐藏报错信息，请修改main.js的“玩家自定义选项”模块", false);
+
+  if (CANT_GET_MTR_VER)
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错C1：无法获取MTR模组版本，可能你用了修改版MTR模组？", false);
+
+  if (MODEL == undefined)
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错D1：无法识别车型，显示屏位置将跟随5门M-Train", false);
+
+  if (CANT_CALC_SCREEN)
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错D2：无法计算显示屏尺寸或位置，请检查显示屏参数是否正确，并确认MTR模组不是修改版", false);
+
+  state.refreshRate = new RateLimit(0.05);
+
+  state.infoPanelCycle = new CycleTracker(["next", 4.25, "news", 19, "ad-1", 12.5, "weather", 10.5]);
+  state.onOffCycle = new CycleTracker(["off", 0.5, "on", 0.5]);
+
+  state.infoPanel = infoPanelGenerator.create();
+  state.routeMapLeft = routeMapLeftGenerator.create();
+  state.routeMapRight = routeMapRightGenerator.create();
+}
+
 function render(ctx, state, train) {
 
-  // 创建一个名为g的画笔，用于名为info-panel的显示屏
-  let g = state.infoPanel.graphicsFor("info-panel");
-  g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+  let gIP, gRML, gRMR;
+  try {
+    gIP = state.infoPanel.graphicsFor("info-panel");
+    gRML = state.routeMapLeft.graphicsFor("route-map-left");
+    gRMR = state.routeMapRight.graphicsFor("route-map-right");
+  }
+  catch {
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错E1：graphicsFor错误，请尝试坐几站后，刷新路线并清除车辆", false);
+  }
 
-  // 每refreshRate秒更新一次
+  try {
+    gIP.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+    gRML.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+    gRMR.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+  }
+  catch {
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错E2：setRenderingHint错误，请尝试坐几站后，刷新路线并清除车辆", false);
+  }
+
   if (state.refreshRate.shouldUpdate()) {
 
-    // infoPanelCycle开始计时
     state.infoPanelCycle.tick();
+    state.onOffCycle.tick();
 
-    /*【 路 线 信 息 相 关 代 码 】*/
-    let routePlats = train.getThisRoutePlatforms();
-    let nextStopIndex = 0;
     let distancePassed = 0;
-
-    if (train.getThisRoutePlatformsNextIndex() != undefined)
-      nextStopIndex = train.getThisRoutePlatformsNextIndex();
-    if (train.railProgress() != undefined)
+    try {
       distancePassed = train.railProgress();
-
-    let hasArrived = false;
-    if (routePlats != undefined && nextStopIndex < routePlats.size()) {
-      distanceOfPlatFromStart = routePlats.get(nextStopIndex).distance;
-      hasArrived = (distancePassed >= distanceOfPlatFromStart - 50 && distancePassed <= distanceOfPlatFromStart);
+    }
+    catch {
+      if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错H1：无法获取车辆已行驶距离", false);
     }
 
-    // 读取列车速度
-    let speed = train.speed();
-    speed *= 72;
-    speed = Math.round(speed);
+    try {
+      routePlats = train.getThisRoutePlatforms();
+    }
+    catch {
+      if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错H2：无法获取当前路线站台列表", false);
+    }
 
-    // 读取游戏时间
+    let nextStopIndex = 0;
+    if (train.getThisRoutePlatformsNextIndex() != undefined)
+      try {
+        nextStopIndex = train.getThisRoutePlatformsNextIndex();
+      }
+      catch {
+        if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错H3：无法获取（当前路线内）前方最近的站台索引", false);
+      }
+
+    let hasArrived = false;
+    if (nextStopIndex < routePlats.size()) {
+      try {
+        distanceOfPlatFromStart = routePlats.get(nextStopIndex).distance;
+      }
+      catch {
+        if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错H4：无法获取站台轨道里程", false);
+      }
+      hasArrived = (distancePassed >= distanceOfPlatFromStart - 40 && distancePassed <= distanceOfPlatFromStart + 20);
+    }
+    else if (nextStopIndex >= routePlats.size())
+      hasArrived = true;
+
+    let allPlats = [];
+    try {
+      allPlats = train.getAllPlatforms();
+    }
+    catch {
+      if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错H5：无法获取全程站台列表", false);
+    }
+
+    let allPlatsNextIndex = 0;
+    if (train.getAllPlatformsNextIndex() != undefined)
+      try {
+        allPlatsNextIndex = train.getAllPlatformsNextIndex();
+      }
+      catch {
+        if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错H6：无法获取（全程范围）前方最近的站台索引", false);
+      }
+
+    if (USE_FIXED_MAP && !hasPrevRoutePlats && allPlatsNextIndex === 1) {
+      prevRoutePlats = routePlats;
+      hasPrevRoutePlats = true;
+    }
+    if (allPlatsNextIndex === 0) {
+      hasPrevRoutePlats = false;
+    }
+    if (USE_FIXED_MAP) {
+      reverseMap = (nextStopIndex !== allPlatsNextIndex && hasPrevRoutePlats);
+    }
+    if (USE_FIXED_MAP && reverseMap) {
+      routePlats = prevRoutePlats;
+    }
+
+    let isNextDepot = false;
+    isNextDepot = ((allPlatsNextIndex === allPlats.size() - 1) && hasArrived);
+
+    let isInDepot = false;
+    isInDepot = (allPlatsNextIndex === 0 && !hasArrived) || (allPlatsNextIndex >= allPlats.size());
+
+    let shouldShowNextRoute = false;
+    let nextRoutePlats = [];
+    if (IS_MTR4) {
+      shouldShowNextRoute = (nextStopIndex === routePlats.length - 1 && hasArrived && !isNextDepot);
+      if (!USE_FIXED_MAP)
+        try {
+          nextRoutePlats = train.getNextRoutePlatforms();
+        }
+        catch {
+          if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错H7：无法获取下一条路线的站台列表", false);
+        }
+    }
+
+    let door = "none";
+    if (USE_CUSTOM_DOOR_DATA) {
+      if (allPlatsNextIndex < allPlats.size())
+        try {
+          door = CUSTOM_DOOR_DATA[allPlatsNextIndex];
+        }
+        catch {
+          if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错H8：自定义开门方向列表项目数量与全程站台数量不一致", false);
+        }
+    }
+    else {
+      for (let i = 0; i < train.trainCars(); i++) {
+        if (train.doorLeftOpen[i] && train.doorRightOpen[i])
+          door = "both";
+        else if (train.doorLeftOpen[i])
+          door = "left";
+        else if (train.doorRightOpen[i])
+          door = "right";
+      }
+    }
+
     let timeMC = MinecraftClient.worldDayTime();
     let timeH = timeMC / 1000;
     let timeM = timeH % 1;
@@ -112,31 +318,26 @@ function render(ctx, state, train) {
     timeH = Math.trunc(timeH);
     let time = (timeH == 0 ? 12 : timeH < 13 ? timeH : timeH - 12) + ":" + (timeM < 10 ? "0" : "") + timeM + (timeH < 12 ? " am" : " pm");
 
-    // 读取游戏天气
     let isRaining = MinecraftClient.worldIsRaining();
 
-    // 检测下一站是否为车厂，用于避免一些错误
-    let allPlats = train.getAllPlatforms();
-    let allPlatsNextIndex = train.getAllPlatformsNextIndex();
-    let isNextToDepot = false;
-    let isGoingToDepot = false;
-    isNextToDepot = ((allPlatsNextIndex === allPlats.size() - 1) && hasArrived);
-    isGoingToDepot = (allPlatsNextIndex > allPlats.size() - 1);
+    DrawInfoPanel(gIP, state, routePlats, nextStopIndex, hasArrived, time, isRaining, isNextDepot, isInDepot);
+    DrawRouteMap(gRML, state, routePlats, nextStopIndex, hasArrived, shouldShowNextRoute, nextRoutePlats, isNextDepot, isInDepot, door, "left");
+    DrawRouteMap(gRMR, state, routePlats, nextStopIndex, hasArrived, shouldShowNextRoute, nextRoutePlats, isNextDepot, isInDepot, door, "right");
 
-    // 调用info-panel.js里的函数，用于绘制显示屏
-    DrawInfoPanel(g, state, routePlats, nextStopIndex, hasArrived, time, isRaining, isNextToDepot, isGoingToDepot);
-
-    // 更新显示屏状态
     state.infoPanel.upload();
+    state.routeMapLeft.upload();
+    state.routeMapRight.upload();
   }
 
-  //更新车辆模型状态
   for (let i = 0; i < train.trainCars(); i++) {
     ctx.drawCarModel(state.infoPanel.model, i, null);
+    ctx.drawCarModel(state.routeMapLeft.model, i, null);
+    ctx.drawCarModel(state.routeMapRight.model, i, null);
   }
 }
 
-// 渲染完成后，清理不必要的资源
 function dispose(ctx, state, train) {
   state.infoPanel.close();
+  state.routeMapLeft.close();
+  state.routeMapRight.close();
 }

@@ -1,43 +1,66 @@
-// MTR模组M-Train资趣台v2.2
+// MTR模组M-Train资趣台v3
 // 2026年-当前 仙芳佳全域通达铁路、乐文彩雨 版权所有
 // 作者b站：https://space.bilibili.com/104383166
 // 使用时请遵守MIT开源协议
 
 // 资源包介绍及下载链接
 // https://modrinth.com/resourcepack/mtr-mod-m-train-with-infopanels
+// 更多仙全铁研究资源、实用工具等
+// https://transifona.pages.dev
 
-// 这里是info-panel.js，用于绘制显示屏
+// 建议使用以下游戏及模组版本：
+// Minecraft Java 1.19.2
+// fabric 0.17.2
+// fabric api 0.77.0
+// MTR 3.2.2 hotfix 1
+// ANTE 1.1.0
+// --- 或者 ---
+// Minecraft Java 1.20.1
+// fabric 0.17.3
+// fabric api 0.92.12
+// MTR 4.0.5
+// JCM 2.2.5
 
-// 导入一些Java资源
 importPackage(java.awt);
 importPackage(java.awt.geom);
 importPackage(java.lang.math);
 
-// 一个函数，用于绘制显示屏
-function DrawInfoPanel(g, state, routePlats, nextStopIndex, hasArrived, time, isRaining, isNextToDepot, isGoingToDepot) {
-
-  /*【 下 一 站 相 关 代 码 】*/
-  let next = "";
-  let nextZh = "";
-  let nextEn = "";
-  if (routePlats[nextStopIndex] != undefined) {
-    next = routePlats[nextStopIndex].station.name;
-    nextZh = TextUtil.getCjkParts(next);
-    nextEn = TextUtil.getNonCjkParts(next);
-  }
-
-  // 检测下一站是否为车厂，用于避免一些错误
-  if (isGoingToDepot || isNextToDepot) {
-    nextZh = DEPOT_MAIN_ZH;
-    nextEn = DEPOT_MAIN_EN;
-  }
-
-  // 当前显示的画面及时长
-  let contentNow = state.infoPanelCycle.stateNow();
-  let contentTime = state.infoPanelCycle.stateNowDuration();
+function DrawInfoPanel(g, state, routePlats, nextStopIndex, hasArrived, time, isRaining, isNextDepot, isInDepot) {
 
   // 初始化显示屏，全屏涂成黑色
   FillBg(g);
+
+  // 当前显示的画面及时长
+  let contentNow = "ad-1";
+  let contentTime = 12.5;
+  try {
+    contentNow = state.infoPanelCycle.stateNow();
+    contentTime = state.infoPanelCycle.stateNowDuration();
+  }
+  catch {
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错K1：无法获取资趣台状态，请检查infoPanelCycle里的状态名称是否正确", false);
+  }
+
+  // 读取下一站信息
+  let next = "", nextZh = "", nextEn = "";
+  try {
+    next = routePlats[nextStopIndex].station.name;
+  }
+  catch {
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错K2：无法获取车站名称，请确认所有停靠站台都在车站范围内，且已命名", false);
+  }
+  try {
+    nextZh = TextUtil.getCjkParts(next);
+    nextEn = TextUtil.getNonCjkParts(next);
+  }
+  catch {
+    if (SHOW_MESSAGE) MinecraftClient.displayMessage("仙全铁报错K3：无法识别中英文站名，请在命名时使用\"|\"分开中英文部分", false);
+  }
+
+  if (isInDepot || isNextDepot) {
+    nextZh = DEPOT_MAIN_ZH;
+    nextEn = DEPOT_MAIN_EN;
+  }
 
   // 显示下一站或已到站信息
   if (contentNow == "next") {
@@ -138,7 +161,7 @@ function DrawInfoPanel(g, state, routePlats, nextStopIndex, hasArrived, time, is
       FillBg(g);
   }
 
-  if (isGridOn)
+  if (DOTS_ON)
     DrawGrid(g);
 }
 
